@@ -1,6 +1,6 @@
 # PerfRadar: early detection of performance regressions on a stable self-hosted machine.
 #
-# - push to master: benchmark the new commit, append it to the history (branch `perf-history`),
+# - push to master: benchmark every new commit of the push, append it to the history (branch `perf-history`),
 #   analyze the whole history, fail the run if PerfRadar raises an alert.
 # - manual run with `backfill` > 0: benchmark the last N commits of master one by one to build
 #   the initial history (PerfRadar needs ~20-40 points before it can alert).
@@ -64,8 +64,12 @@ jobs:
         run: |
           . "$RUNNER_TEMP/venv/bin/activate"
           N="${{ github.event.inputs.backfill || '0' }}"
+          BEFORE="${{ github.event.before }}"
           if [ "$N" -gt 0 ]; then
             REVS=$(git rev-list --first-parent -n "$N" HEAD | tac)
+          elif [ -n "$BEFORE" ] && ! echo "$BEFORE" | grep -qE '^0+$' && git cat-file -e "$BEFORE" 2>/dev/null; then
+            # push: every new commit of the push, oldest first (capped at 50)
+            REVS=$(git rev-list --first-parent -n 50 "$BEFORE..HEAD" | tac)
           else
             REVS=$(git rev-parse HEAD)
           fi
