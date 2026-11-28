@@ -1,7 +1,8 @@
 # PerfRadar: early detection of performance regressions on a stable self-hosted machine.
 #
 # - push to master: benchmark every new commit of the push, append it to the history (branch `perf-history`),
-#   analyze the whole history, fail the run if PerfRadar raises an alert.
+#   analyze the whole history, fail the run only if an alert is confirmed on a commit measured
+#   in this run (alerts already in the history are listed as "known" and do not fail the run).
 # - manual run with `backfill` > 0: benchmark the last N commits of master one by one to build
 #   the initial history (PerfRadar needs ~20-40 points before it can alert).
 #
@@ -73,6 +74,7 @@ jobs:
           else
             REVS=$(git rev-parse HEAD)
           fi
+          : > "$RUNNER_TEMP/new_revs.txt"
           for REV in $REVS; do
             echo "::group::benchmark $REV"
             WT="$RUNNER_TEMP/wt" && rm -rf "$WT" && git worktree add -q --detach "$WT" "$REV"
@@ -81,6 +83,7 @@ jobs:
                --benchmark-only --benchmark-min-rounds=20 --benchmark-warmup=on \
                --benchmark-json="$RUNNER_TEMP/bench.json") || echo "benchmarks failed for $REV"
             if [ -s "$RUNNER_TEMP/bench.json" ]; then
+              echo "$REV" >> "$RUNNER_TEMP/new_revs.txt"
               python benchmarking/perfradar_ci.py append --bench "$RUNNER_TEMP/bench.json" \
                 --history "$RUNNER_TEMP/hist/history.csv" --rev "$REV" \
                 --ts "$(git show -s --format=%cI "$REV")"
@@ -110,13 +113,14 @@ jobs:
           fi
           perfradar analyze --measurements "$RUNNER_TEMP/hist/history.csv" --repo . \
             --source ci --repo-url "$REPO_URL" \
-            --report report.html --json report.json --fail-on-alert
+            --report report.html --json report.json
 
       - name: Job summary
         if: always()
         run: |
           python benchmarking/perfradar_ci.py summary --report report.json \
-            --history "$RUNNER_TEMP/hist/history.csv" >> "$GITHUB_STEP_SUMMARY"
+            --history "$RUNNER_TEMP/hist/history.csv" --new-revs "$RUNNER_TEMP/new_revs.txt" \
+            >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v4
         if: always()
@@ -126,3 +130,8 @@ jobs:
             report.html
             report.json
             ${{ runner.temp }}/hist/history.csv
+
+      - name: Fail on new regressions
+        run: |
+          python benchmarking/perfradar_ci.py check --report report.json \
+            --new-revs "$RUNNER_TEMP/new_revs.txt"
